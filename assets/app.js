@@ -1631,10 +1631,66 @@ const lineZoomPanPlugin = {
       active: false,
       fullMin,
       fullMax,
+      pinch: null,
       pointerId: null,
       startX: 0,
       startMin: fullMin,
       startMax: fullMax,
+      touchPoints: new Map(),
+    };
+
+    const dismissHint = () => {
+      chart.canvas.parentElement?.querySelector(".chart-zoom-hint")?.classList.add("is-dismissed");
+    };
+
+    const hint = chart.canvas.parentElement?.querySelector(".chart-zoom-hint");
+    if (hint && !hint.dataset.zoomHintShown) {
+      const showHint = () => {
+        hint.dataset.zoomHintShown = "true";
+        hint.classList.add("is-visible");
+      };
+      if ("IntersectionObserver" in window) {
+        zoom.hintObserver = new IntersectionObserver((entries, observer) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            showHint();
+            observer.disconnect();
+          }
+        }, { threshold: 0.45 });
+        zoom.hintObserver.observe(chart.canvas.parentElement);
+      } else {
+        showHint();
+      }
+    }
+
+    const beginPinch = (event) => {
+      const points = [...zoom.touchPoints.values()].slice(0, 2);
+      if (points.length < 2) {
+        return false;
+      }
+      const distance = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+      if (distance < 12 || !chart.scales.x || !chart.chartArea) {
+        return false;
+      }
+
+      const startMin = Number(chart.scales.x.min);
+      const startMax = Number(chart.scales.x.max);
+      const center = {
+        clientX: (points[0].x + points[1].x) / 2,
+        clientY: (points[0].y + points[1].y) / 2,
+      };
+      const centerPoint = chartPointerPosition(chart, center);
+      zoom.pinch = {
+        pointerIds: points.map((point) => point.id),
+        startDistance: distance,
+        startSpan: startMax - startMin,
+        anchor: Number(chart.scales.x.getValueForPixel(centerPoint.x)),
+      };
+      zoom.active = true;
+      chart.$snapshotScrubber?.cancel?.();
+      points.forEach((point) => chart.canvas.setPointerCapture?.(point.id));
+      dismissHint();
+      event.preventDefault();
+      return true;
     };
 
     const handleWheel = (event) => {
@@ -1644,6 +1700,7 @@ const lineZoomPanPlugin = {
       }
 
       event.preventDefault();
+      dismissHint();
       const currentMin = Number(chart.scales.x.min);
       const currentMax = Number(chart.scales.x.max);
       const currentSpan = currentMax - currentMin;
@@ -1663,6 +1720,17 @@ const lineZoomPanPlugin = {
     };
 
     const handlePointerDown = (event) => {
+      if (event.pointerType === "touch") {
+        const point = chartPointerPosition(chart, event);
+        if (!pointInsideZoomSurface(chart, point)) {
+          return;
+        }
+        zoom.touchPoints.set(event.pointerId, { id: event.pointerId, x: event.clientX, y: event.clientY });
+        if (zoom.touchPoints.size === 2) {
+          beginPinch(event);
+        }
+        return;
+      }
       if ((event.pointerType === "mouse" && event.button !== 0) || !lineZoomIsActive(chart)) {
         return;
       }
@@ -1682,6 +1750,38 @@ const lineZoomPanPlugin = {
     };
 
     const handlePointerMove = (event) => {
+      if (event.pointerType === "touch") {
+        if (!zoom.touchPoints.has(event.pointerId)) {
+          return;
+        }
+        zoom.touchPoints.set(event.pointerId, { id: event.pointerId, x: event.clientX, y: event.clientY });
+        if (!zoom.pinch && zoom.touchPoints.size >= 2 && !beginPinch(event)) {
+          return;
+        }
+        if (!zoom.pinch) {
+          return;
+        }
+
+        const points = zoom.pinch.pointerIds.map((pointerId) => zoom.touchPoints.get(pointerId));
+        if (points.some((point) => !point)) {
+          return;
+        }
+        const distance = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+        const fullSpan = zoom.fullMax - zoom.fullMin;
+        const minimumSpan = Math.min(fullSpan, Math.max(LINE_ZOOM_MIN_WINDOW_DAYS, fullSpan / 48));
+        const nextSpan = Math.min(fullSpan, Math.max(minimumSpan, zoom.pinch.startSpan * zoom.pinch.startDistance / Math.max(distance, 1)));
+        const center = {
+          clientX: (points[0].x + points[1].x) / 2,
+          clientY: (points[0].y + points[1].y) / 2,
+        };
+        const centerPoint = chartPointerPosition(chart, center);
+        const plotWidth = Math.max(chart.chartArea.right - chart.chartArea.left, 1);
+        const anchorRatio = Math.min(Math.max((centerPoint.x - chart.chartArea.left) / plotWidth, 0), 1);
+        const nextMin = zoom.pinch.anchor - nextSpan * anchorRatio;
+        setLineZoomWindow(chart, zoom, nextMin, nextMin + nextSpan);
+        event.preventDefault();
+        return;
+      }
       if (!zoom.active || event.pointerId !== zoom.pointerId) {
         return;
       }
@@ -1694,6 +1794,18 @@ const lineZoomPanPlugin = {
     };
 
     const finishPan = (event) => {
+      if (event.pointerType === "touch") {
+        zoom.touchPoints.delete(event.pointerId);
+        if (chart.canvas.hasPointerCapture?.(event.pointerId)) {
+          chart.canvas.releasePointerCapture(event.pointerId);
+        }
+        if (zoom.pinch && zoom.touchPoints.size < 2) {
+          zoom.pinch = null;
+          zoom.active = false;
+          chart.canvas.style.cursor = "default";
+        }
+        return;
+      }
       if (!zoom.active || event.pointerId !== zoom.pointerId) {
         return;
       }
@@ -1737,6 +1849,7 @@ const lineZoomPanPlugin = {
     chart.canvas.removeEventListener("pointermove", zoom.handlers.handlePointerMove);
     chart.canvas.removeEventListener("pointerup", zoom.handlers.finishPan);
     chart.canvas.removeEventListener("pointercancel", zoom.handlers.finishPan);
+    zoom.hintObserver?.disconnect();
     delete chart.$lineZoomPan;
   },
 };
@@ -1804,8 +1917,28 @@ const snapshotScrubberPlugin = {
     const scrubber = {
       active: false,
       frame: 0,
+      gesture: "idle",
       pendingDate: "",
       pointerId: null,
+    };
+
+    const TOUCH_GESTURE_THRESHOLD = 10;
+
+    const resetGesture = (event) => {
+      scrubber.active = false;
+      scrubber.gesture = "idle";
+      scrubber.pointerId = null;
+      chart.canvas.style.cursor = event && pointerInsideChartArea(chart, event) ? "grab" : "default";
+      if (event && chart.canvas.hasPointerCapture?.(event.pointerId)) {
+        chart.canvas.releasePointerCapture(event.pointerId);
+      }
+    };
+
+    const cancelGesture = () => {
+      cancelAnimationFrame(scrubber.frame);
+      scrubber.frame = 0;
+      scrubber.pendingDate = "";
+      resetGesture();
     };
 
     const selectPendingDate = () => {
@@ -1825,19 +1958,42 @@ const snapshotScrubberPlugin = {
     };
 
     const handlePointerDown = (event) => {
-      if ((event.pointerType === "mouse" && event.button !== 0) || !pointerInsideChartArea(chart, event)) {
+      if (chart.$lineZoomPan?.pinch || (event.pointerType === "mouse" && event.button !== 0) || !pointerInsideChartArea(chart, event)) {
         return;
       }
       scrubber.active = true;
       scrubber.pointerId = event.pointerId;
-      chart.canvas.style.cursor = "grabbing";
-      chart.canvas.setPointerCapture?.(event.pointerId);
-      queuePointerDate(event);
-      event.preventDefault();
+      scrubber.startX = event.clientX;
+      scrubber.startY = event.clientY;
+      scrubber.gesture = event.pointerType === "touch" ? "pending" : "horizontal";
+      if (scrubber.gesture === "horizontal") {
+        chart.canvas.style.cursor = "grabbing";
+        chart.canvas.setPointerCapture?.(event.pointerId);
+        queuePointerDate(event);
+        event.preventDefault();
+      }
     };
 
     const handlePointerMove = (event) => {
       if (!scrubber.active || event.pointerId !== scrubber.pointerId) {
+        return;
+      }
+      if (scrubber.gesture === "pending") {
+        const distanceX = Math.abs(event.clientX - scrubber.startX);
+        const distanceY = Math.abs(event.clientY - scrubber.startY);
+        if (Math.max(distanceX, distanceY) < TOUCH_GESTURE_THRESHOLD) {
+          return;
+        }
+
+        // Only a clearly horizontal motion claims the chart. Every other
+        // direction is permanently handed to native page scrolling.
+        scrubber.gesture = distanceX > distanceY * 1.5 ? "horizontal" : "vertical";
+        if (scrubber.gesture === "horizontal") {
+          chart.canvas.style.cursor = "grabbing";
+          chart.canvas.setPointerCapture?.(event.pointerId);
+        }
+      }
+      if (scrubber.gesture === "vertical") {
         return;
       }
       queuePointerDate(event);
@@ -1848,18 +2004,20 @@ const snapshotScrubberPlugin = {
       if (!scrubber.active || event.pointerId !== scrubber.pointerId) {
         return;
       }
-      queuePointerDate(event);
+      const isTap = scrubber.gesture === "pending" &&
+        Math.max(Math.abs(event.clientX - scrubber.startX), Math.abs(event.clientY - scrubber.startY)) < TOUCH_GESTURE_THRESHOLD;
+      if (event.type !== "pointercancel" && (scrubber.gesture === "horizontal" || isTap)) {
+        queuePointerDate(event);
+      } else {
+        scrubber.pendingDate = "";
+      }
       cancelAnimationFrame(scrubber.frame);
       scrubber.frame = 0;
       selectPendingDate();
-      scrubber.active = false;
-      scrubber.pointerId = null;
-      chart.canvas.style.cursor = pointerInsideChartArea(chart, event) ? "grab" : "default";
-      if (chart.canvas.hasPointerCapture?.(event.pointerId)) {
-        chart.canvas.releasePointerCapture(event.pointerId);
-      }
+      resetGesture(event);
     };
 
+    scrubber.cancel = cancelGesture;
     scrubber.handlers = { handlePointerDown, handlePointerMove, finishScrub };
     chart.$snapshotScrubber = scrubber;
     chart.canvas.addEventListener("pointerdown", handlePointerDown);
@@ -1872,7 +2030,7 @@ const snapshotScrubberPlugin = {
     if (!scrubber) {
       return;
     }
-    cancelAnimationFrame(scrubber.frame);
+    scrubber.cancel();
     chart.canvas.removeEventListener("pointerdown", scrubber.handlers.handlePointerDown);
     chart.canvas.removeEventListener("pointermove", scrubber.handlers.handlePointerMove);
     chart.canvas.removeEventListener("pointerup", scrubber.handlers.finishScrub);
@@ -2348,13 +2506,14 @@ function renderPlanWorkspace({ doughnutAnimation = "scale" } = {}) {
       const changeClass = volumeChange > 0 ? "change-positive" : volumeChange < 0 ? "change-negative" : "";
       return `
         <tr>
-          <td>${escapeHtml(row["Asset Type"])}</td>
-          <td>${escapeHtml(row.Ticker || "-")}</td>
-          <td class="number-cell">${escapeHtml(formatCurrency(currentVolume))}</td>
-          <td class="number-cell">
+          <td data-label="Asset type">${escapeHtml(row["Asset Type"])}</td>
+          <td data-label="Ticker">${escapeHtml(row.Ticker || "-")}</td>
+          <td data-label="Current" class="number-cell">${escapeHtml(formatCurrency(currentVolume))}</td>
+          <td data-label="Planned (KRW)" class="number-cell">
             <input
               class="volume-edit"
               type="number"
+              inputmode="numeric"
               min="0"
               step="1"
               value="${escapeHtml(row.Volume)}"
@@ -2362,7 +2521,7 @@ function renderPlanWorkspace({ doughnutAnimation = "scale" } = {}) {
               aria-label="Edit volume for plan row ${index + 1}"
             />
           </td>
-          <td class="number-cell ${changeClass}">${escapeHtml(formatSignedCurrency(volumeChange))}</td>
+          <td data-label="Change" class="number-cell ${changeClass}">${escapeHtml(formatSignedCurrency(volumeChange))}</td>
           <td class="action-cell">
             <button class="icon-button small" type="button" data-remove-plan-index="${originalIndex}" title="Remove plan ${index + 1}">
               <i data-lucide="x"></i>

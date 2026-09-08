@@ -8,11 +8,11 @@
       name="description"
       content="A private portfolio command center for tracking growth, allocation, and future investment plans."
     />
-    <link rel="stylesheet" href="assets/styles.css?v=20260828ag" />
+    <link rel="stylesheet" href="assets/styles.css?v=20260908pinch" />
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js" defer></script>
     <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
-    <script src="assets/app.js?v=20260828ag" defer></script>
+    <script src="assets/app.js?v=20260908pinch" defer></script>
   </head>
   <body class="is-loading">
     <div id="initialLoadingScreen" class="loading-screen" role="status" aria-live="polite" aria-atomic="true">
@@ -135,7 +135,12 @@
                 </div>
               </header>
               <div class="line-frame hero-line-frame">
-                <canvas id="assetTrendChart" role="img" aria-label="Interactive net worth and invested capital timeline. Scroll to zoom, drag the x-axis to pan, or drag the plot to select a monthly snapshot." title="Scroll to zoom · drag the x-axis to pan · drag the plot to select a date"></canvas>
+                <canvas id="assetTrendChart" role="img" aria-label="Interactive net worth and invested capital timeline. Pinch with two fingers or use the mouse wheel to zoom. Tap or drag horizontally to select a monthly snapshot. Swipe vertically to scroll." title="Pinch or scroll to zoom · drag the x-axis to pan · drag the plot to select a date"></canvas>
+                <div class="chart-zoom-hint" aria-hidden="true">
+                  <i data-lucide="zoom-in"></i>
+                  <span class="chart-zoom-hint-touch">Pinch to zoom</span>
+                  <span class="chart-zoom-hint-pointer">Scroll or pinch to zoom</span>
+                </div>
               </div>
             </article>
 
@@ -201,7 +206,12 @@
                 </button>
               </header>
               <div class="line-frame">
-                <canvas id="valueTrendChart" role="img" aria-label="Interactive trajectories for major holdings and holdings in the selected month. Scroll to zoom, drag the x-axis to pan, or drag the plot to select a monthly snapshot." title="Scroll to zoom · drag the x-axis to pan · drag the plot to select a date"></canvas>
+                <canvas id="valueTrendChart" role="img" aria-label="Interactive trajectories for major holdings and holdings in the selected month. Pinch with two fingers or use the mouse wheel to zoom. Tap or drag horizontally to select a monthly snapshot. Swipe vertically to scroll." title="Pinch or scroll to zoom · drag the x-axis to pan · drag the plot to select a date"></canvas>
+                <div class="chart-zoom-hint" aria-hidden="true">
+                  <i data-lucide="zoom-in"></i>
+                  <span class="chart-zoom-hint-touch">Pinch to zoom</span>
+                  <span class="chart-zoom-hint-pointer">Scroll or pinch to zoom</span>
+                </div>
               </div>
               <div id="holdingLegendBrowser" class="holding-legend-browser">
                 <div class="holding-legend-summary">
