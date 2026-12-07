@@ -37,8 +37,12 @@ async function main() {
     printHelp();
     return;
   }
+  const today = new Date();
+  const defaultDate = options.date
+    ? parseDate(options.date)
+    : toIsoDate(today.getFullYear(), today.getMonth() + 1, today.getDate());
   if (options.promptOnly) {
-    printSystemPrompt();
+    printSystemPrompt(defaultDate);
     return;
   }
 
@@ -47,14 +51,14 @@ async function main() {
   const existingFlows = normalizeStoredFlows(readCsvFile(flowsPath));
   const existingCapitalBaseline = normalizeCapitalBaselineRows(readCsvFile(capitalBaselinePath));
   const existingInvestmentReturns = normalizeInvestmentReturnRows(readCsvFile(investmentReturnsPath));
-  const inputText = await readInput(options);
+  const inputText = await readInput(options, defaultDate);
   const rawInputRows = parseInputRows(inputText);
   if (!rawInputRows.length) {
     throw new Error("No CSV rows were pasted.");
   }
 
   const context = buildNormalizationContext(existingHoldings, rawInputRows);
-  const incoming = normalizeIncomingRows(rawInputRows, options, context);
+  const incoming = normalizeIncomingRows(rawInputRows, defaultDate, context);
 
   if (!incoming.holdings.length) {
     throw new Error("No usable holding rows found.");
@@ -62,7 +66,7 @@ async function main() {
 
   const incomingFlows = options.noFlows || options.inputFile || !process.stdin.isTTY
     ? []
-    : await readInteractiveFlows(existingHoldings, incoming.latestDate);
+    : await readInteractiveFlows(defaultDate);
   const holdingsMerge = mergeHoldings(existingHoldings, incoming.holdings);
   const flowsMerge = mergeFlows(existingFlows, incomingFlows);
   const nextCapitalBaseline = rebuildCapitalBaseline(existingCapitalBaseline, flowsMerge.rows, holdingsMerge.rows);
@@ -177,7 +181,7 @@ function requireValue(argv, index, optionName) {
   return value;
 }
 
-async function readInput(options) {
+async function readInput(options, defaultDate) {
   if (options.inputFile) {
     return fs.readFileSync(path.resolve(process.cwd(), options.inputFile), "utf8");
   }
@@ -186,11 +190,11 @@ async function readInput(options) {
     return readAllStdin();
   }
 
-  return readInteractiveInput();
+  return readInteractiveInput(defaultDate);
 }
 
-async function readInteractiveInput() {
-  printSystemPrompt();
+async function readInteractiveInput(defaultDate) {
+  printSystemPrompt(defaultDate);
   console.log("");
   console.log("Paste the clipboard prompt into the LLM chat, then keep pasting LLM data rows below.");
   console.log("Commands: DONE = import all pasted rows, PROMPT = copy/show prompt again, ABORT = quit.");
@@ -201,7 +205,7 @@ async function readInteractiveInput() {
   for await (const line of rl) {
     const command = line.trim().toUpperCase();
     if (command === "PROMPT") {
-      printSystemPrompt();
+      printSystemPrompt(defaultDate);
       console.log("");
       continue;
     }
@@ -233,8 +237,7 @@ async function readAllStdin() {
   return text;
 }
 
-async function readInteractiveFlows(existingHoldings, latestDate) {
-  const defaultDate = defaultFlowDate(existingHoldings, latestDate);
+async function readInteractiveFlows(defaultDate) {
   const rows = [];
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
 
@@ -242,28 +245,25 @@ async function readInteractiveFlows(existingHoldings, latestDate) {
   console.log("이제 지난 기록 이후의 현금흐름을 입력합니다.");
   console.log("일상 소비와 은행끼리/증권사끼리 옮긴 돈은 입력하지 않아도 됩니다.");
   console.log("외부 돈이 증권계좌로 바로 들어왔다면 외부 유입과 투자 입금 양쪽에 각각 입력하세요.");
+  console.log(`기본 날짜는 ${defaultDate}입니다. 다른 날짜는 금액 뒤에 @YYYY-MM-DD를 붙여 입력하세요.`);
   console.log("");
 
   try {
     while (true) {
-      const amountText = (await askLine(
+      const flow = await askFlowAmount(
         rl,
         "외부 현금흐름 금액 (+유입, -세금·증여 등 / 없으면 Enter): ",
-      )).trim();
-      if (!amountText) {
+        defaultDate,
+        { allowNegative: true },
+      );
+      if (!flow) {
         break;
       }
 
-      const amount = parseVolume(amountText);
-      if (!amount) {
-        console.log("0이 아닌 원화 금액을 입력해 주세요.");
-        continue;
-      }
-
+      const { amount, date } = flow;
       const flowType = amount > 0 ? "외부유입" : "외부유출";
       const defaultCategory = amount > 0 ? "월급" : "세금";
       const category = (await askLine(rl, `종류 [${defaultCategory}]: `)).trim() || defaultCategory;
-      const date = await askDate(rl, defaultDate);
       const note = (await askLine(rl, "메모 (선택 / Enter): ")).trim();
       rows.push({
         Date: date,
@@ -293,15 +293,13 @@ async function readInteractiveFlows(existingHoldings, latestDate) {
         continue;
       }
 
-      const amountText = (await askLine(rl, "이동 금액: ")).trim();
-      const amount = parseVolume(amountText);
-      if (!amount || amount < 0) {
-        console.log("0보다 큰 원화 금액을 입력해 주세요.");
+      const flow = await askFlowAmount(rl, "이동 금액: ", defaultDate);
+      if (!flow) {
         continue;
       }
 
+      const { amount, date } = flow;
       const firm = (await askLine(rl, "증권사 (선택 / Enter): ")).trim();
-      const date = await askDate(rl, defaultDate);
       const note = (await askLine(rl, "메모 (선택 / Enter): ")).trim();
       rows.push({
         Date: date,
@@ -325,11 +323,23 @@ function askLine(rl, prompt) {
   return new Promise((resolve) => rl.question(prompt, resolve));
 }
 
-async function askDate(rl, defaultDate) {
+async function askFlowAmount(rl, prompt, defaultDate, { allowNegative = false } = {}) {
   while (true) {
-    const value = (await askLine(rl, `날짜 [${defaultDate}]: `)).trim() || defaultDate;
+    const value = (await askLine(rl, prompt)).trim();
+    if (!value) {
+      return null;
+    }
+
+    const dateSeparator = value.indexOf("@");
+    const amount = parseVolume(dateSeparator < 0 ? value : value.slice(0, dateSeparator));
+    if (!amount || (!allowNegative && amount < 0)) {
+      console.log(allowNegative ? "0이 아닌 원화 금액을 입력해 주세요." : "0보다 큰 원화 금액을 입력해 주세요.");
+      continue;
+    }
+
     try {
-      return parseDate(value);
+      const date = dateSeparator < 0 ? defaultDate : parseDate(value.slice(dateSeparator + 1));
+      return { amount, date };
     } catch (error) {
       console.log(error.message);
     }
@@ -345,22 +355,6 @@ function parseInvestmentDirection(value) {
     return "투자출금";
   }
   return "";
-}
-
-function defaultFlowDate(existingHoldings, latestDate) {
-  const previousDate = existingHoldings
-    .map((row) => row.Date)
-    .filter((date) => date && date < latestDate)
-    .sort()
-    .at(-1);
-  if (!previousDate) {
-    return latestDate;
-  }
-
-  const start = Date.parse(`${previousDate}T00:00:00Z`);
-  const end = Date.parse(`${latestDate}T00:00:00Z`);
-  const midpoint = new Date(start + Math.floor((end - start) / 2));
-  return midpoint.toISOString().slice(0, 10);
 }
 
 function parseInputRows(inputText) {
@@ -593,7 +587,7 @@ function buildNormalizationContext(existingRows, rawInputRows) {
   };
 }
 
-function normalizeIncomingRows(rawRows, options, context) {
+function normalizeIncomingRows(rawRows, defaultDate, context) {
   const holdings = [];
   const errors = [];
 
@@ -614,7 +608,7 @@ function normalizeIncomingRows(rawRows, options, context) {
         ? ""
         : normalizeTicker(getField(row, ["Ticker", "Symbol"])) || inferTicker(name, context.knownTickers);
       const normalized = {
-        Date: parseDate(getField(row, ["Date", "Snapshot Date"]) || options.date),
+        Date: parseDate(normalizeText(getField(row, ["Date", "Snapshot Date"])) || defaultDate),
         "Asset Type": normalizeAssetType(row, ticker, context.majorityAssetTypeByTicker, isBalanceCash),
         "Securities Firm": normalizeText(getField(row, ["Securities Firm", "Firm", "Broker"])),
         Ticker: ticker,
@@ -854,8 +848,8 @@ function printSummary(incoming, holdingStats, flowStats, changes, capitalBaselin
   }
 }
 
-function printSystemPrompt() {
-  const prompt = buildSystemPrompt();
+function printSystemPrompt(defaultDate) {
+  const prompt = buildSystemPrompt(defaultDate);
   const clipboard = copyTextToClipboard(prompt);
   if (clipboard.ok) {
     console.log(`Copied the LLM system prompt to your clipboard via ${clipboard.method}.`);
@@ -924,7 +918,7 @@ function formatClipboardFailure(command, result) {
   return `${command.name}: exit ${result.status}${stderr ? ` (${stderr})` : ""}`;
 }
 
-function buildSystemPrompt() {
+function buildSystemPrompt(defaultDate) {
   const holdings = normalizeStoredRows(readCsvFile(holdingsPath));
   const rows = [...holdings, ...normalizeStoredRows(readCsvFile(plansPath))];
   const assetTypes = sortedUnique([...catalog.assetTypes, ...rows.map((row) => row["Asset Type"]), CASH_ASSET_TYPE, UNCLASSIFIED_ASSET_TYPE]);
@@ -952,7 +946,7 @@ Date,Asset Type,Securities Firm,Ticker,Volume
 Date rules:
 - Use YYYY-MM-DD.
 - If the user provides a snapshot date, use that date for every row.
-- If no date is visible and the user did not provide one, ask for the date instead of producing CSV.
+- Otherwise use ${defaultDate} for every row.
 
 Screenshot scope:
 - Extract only actual/current holdings.
@@ -983,9 +977,9 @@ Volume rules:
 - Do not output percentages, shares, prices, purchase price, profit/loss, or daily change unless the screenshot clearly labels them as total current value/asset value.
 
 Output format:
-2026-07-04,일반 투자,키움증권,AMD,1234567
-2026-07-04,예금,카카오뱅크,,20000000
-2026-07-04,배당주,삼성증권,SCHD,5000000`;
+${defaultDate},일반 투자,키움증권,AMD,1234567
+${defaultDate},예금,카카오뱅크,,20000000
+${defaultDate},배당주,삼성증권,SCHD,5000000`;
 }
 
 function groupTickersByAssetType(rows) {
@@ -1206,13 +1200,14 @@ Interactive input:
   Keep pasting rows from more screenshots as you go.
   Type DONE on its own line once, after the final pasted rows, to import.
   Type PROMPT on its own line to copy and show the system prompt again.
+  Dates default to today. Append @YYYY-MM-DD to a cash-flow amount to use a different date.
 
 Expected LLM output:
 2026-07-04,일반 투자,키움증권,AMD,1234567
 2026-07-04,예금,카카오뱅크,,20000000
 
 Options:
-  --date YYYY-MM-DD  Use this date when a pasted row omits Date.
+  --date YYYY-MM-DD  Override today's default for snapshots and cash flows.
   --dry-run          Parse and merge, but do not write, commit, or push.
   --no-commit        Write CSV files, but do not commit or push.
   --no-push          Commit CSV files, but do not push.

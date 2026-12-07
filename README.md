@@ -15,10 +15,10 @@ Open `http://127.0.0.1:8765/`.
 
 Use the browser dashboard for viewing committed CSV data. At the beginning of each month, use the interactive recorder to add screenshot-derived snapshots and the cash flows needed for return calculations:
 
-1. Double-click `월초-자산기록.bat`, or run:
+1. Double-click `Monthly-Uploader.bat`, or run:
 
 ```powershell
-.\월초-자산기록.bat
+.\Monthly-Uploader.bat
 ```
 
 2. Paste the clipboard system prompt into the LLM chat webpage.
@@ -27,6 +27,8 @@ Use the browser dashboard for viewing committed CSV data. At the beginning of ea
 5. Repeat steps 3-4 for the next screenshots.
 6. Type `DONE` on its own line after the final pasted rows.
 7. Record external cash flows and bank-to-broker or broker-to-bank movements when prompted.
+
+Snapshot rows with a blank date and cash-flow entries use today's local date by default. Launch with `--date YYYY-MM-DD` to change that default. An explicit date in a snapshot row takes precedence. For an individual cash flow, append the date to the amount, as in `100000@2026-07-03`.
 
 The recorder accumulates the pasted batches, normalizes the rows, merges holdings into `data/portfolio-clean.csv`, saves raw monthly flows locally under `private/monthly/portfolio-flows.csv`, extends the public baseline and pure-return series with derived values only, commits the public CSV data files, and pushes the current git branch to `origin`.
 
@@ -166,7 +168,7 @@ Raw income and investment-account transfer events stay in the git-ignored `priva
 
 `data/investment-returns.csv` contains monthly Modified Dietz returns. The historical series uses reconstructed month-start values for Namuh, Kiwoom, and Samsung brokerage accounts and removes dated external deposits and withdrawals. Trades, dividends, fees, and FX remain part of investment performance. KB and Daishin are excluded because their transaction histories were not imported.
 
-Future rows are extended by `월초-자산기록.bat` from the new month-start snapshot and the private `투자입금`/`투자출금` events entered at the end of the workflow. The dashboard plots monthly bars and a cumulative-return line.
+Future rows are extended by `Monthly-Uploader.bat` from the new month-start snapshot and the private `투자입금`/`투자출금` events entered at the end of the workflow. The dashboard plots monthly bars and a cumulative-return line.
 
 Cleaning rules:
 
