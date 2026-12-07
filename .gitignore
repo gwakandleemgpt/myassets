@@ -2,6 +2,9 @@
 # financial data. Keep the completed one-time reconstruction archive local.
 private/
 
+# Monthly bank and brokerage screenshots contain private financial data.
+/screenshots/
+
 # Python cache files from the completed reconstruction work.
 __pycache__/
 *.py[cod]
